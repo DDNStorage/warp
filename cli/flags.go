@@ -287,6 +287,11 @@ var ioFlags = []cli.Flag{
 		Value: 0,
 		Usage: "Rate limit each instance to this number of requests per second (0 to disable)",
 	},
+	cli.StringFlag{
+		Name:  "benchdelim",
+		Usage: "Delimiter to use in benchmark CSV output files.",
+		Value: ",",
+	},
 }
 
 func getCommon(ctx *cli.Context, src func() generator.Source) bench.Common {

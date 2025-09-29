@@ -231,7 +231,7 @@ func runServerBenchmark(ctx *cli.Context, b bench.Benchmark) (bool, error) {
 				fatalIf(probe.NewError(err), "Unable to compress benchmark output")
 
 				defer enc.Close()
-				err = allOps.CSV(enc, commandLine(ctx))
+				err = allOps.CSV(enc, commandLine(ctx), ctx.String("benchdelim"))
 				fatalIf(probe.NewError(err), "Unable to write benchmark output")
 
 				infoLn(fmt.Sprintf("Benchmark data written to %q\n", fileName+".csv.zst"))
