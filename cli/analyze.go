@@ -92,7 +92,7 @@ var analyzeCmd = cli.Command{
 	Usage:  "analyze existing benchmark data",
 	Action: mainAnalyze,
 	Before: setGlobalsFromContext,
-	Flags:  combineFlags(globalFlags, analyzeFlags),
+	Flags:  combineFlags(globalFlags, analyzeFlags, benchFlags),
 	CustomHelpTemplate: `NAME:
   {{.HelpName}} - {{.Usage}}
 
@@ -417,7 +417,7 @@ func writeSegs(ctx *cli.Context, wrSegs io.Writer, ops bench.Operations, allThre
 	}
 
 	segs.SortByTime()
-	err := segs.CSV(wrSegs, "")
+	err := segs.CSV(wrSegs, ctx.String("analyze.host"), ctx.String("benchdelim"))
 	errorIf(probe.NewError(err), "Error writing analysis")
 	start := segs[0].Start
 	wantSegs := len(segs)
@@ -452,7 +452,7 @@ func writeSegs(ctx *cli.Context, wrSegs io.Writer, ops bench.Operations, allThre
 				segs.SortByObjsPerSec()
 			}
 			segs.SortByTime()
-			err := segs.CSV(wrSegs, ep)
+			err = segs.CSV(wrSegs, ep, ctx.String("benchdelim"))
 			errorIf(probe.NewError(err), "Error writing analysis")
 		}
 	}

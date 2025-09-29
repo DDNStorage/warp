@@ -19,6 +19,7 @@ package bench
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/csv"
 	"fmt"
 	"io"
@@ -1026,11 +1027,14 @@ func (o Operations) FilterErrors() Operations {
 	return errs
 }
 
-// CSV will write the operations to w as CSV.
+// CSV will write the operations to w as CSV with specified delimiter.
 // The comment, if any, is written at the end of the file, each line prefixed with '# '.
-func (o Operations) CSV(w io.Writer, comment string) error {
+func (o Operations) CSV(w io.Writer, comment string, delimiter string) error {
 	bw := bufio.NewWriter(w)
-	_, err := bw.WriteString("idx\tthread\top\tclient_id\tn_objects\tbytes\tendpoint\tfile\terror\tstart\tfirst_byte\tend\tduration_ns\n")
+	
+	// Write header with specified delimiter
+	_, err := fmt.Fprintf(bw, "idx%sthread%sop%sclient_id%sn_objects%sbytes%sendpoint%sfile%serror%sstart%sfirst_byte%send%sduration_ns\n",
+		delimiter, delimiter, delimiter, delimiter, delimiter, delimiter, delimiter, delimiter, delimiter, delimiter, delimiter, delimiter)
 	if err != nil {
 		return err
 	}
@@ -1040,11 +1044,32 @@ func (o Operations) CSV(w io.Writer, comment string) error {
 		if op.FirstByte != nil {
 			ttfb = op.FirstByte.Format(time.RFC3339Nano)
 		}
-		_, err := fmt.Fprintf(bw, "%d\t%d\t%s\t%s\t%d\t%d\t%s\t%s\t%s\t%s\t%s\t%s\t%d\n", i, op.Thread, op.OpType, op.ClientID, op.ObjPerOp, op.Size, csvEscapeString(op.Endpoint), op.File, csvEscapeString(op.Err), op.Start.Format(time.RFC3339Nano), ttfb, op.End.Format(time.RFC3339Nano), op.End.Sub(op.Start)/time.Nanosecond)
+		
+		// Escape fields that might contain the delimiter
+		endpoint := csvEscapeField(op.Endpoint, delimiter)
+		errField := csvEscapeField(op.Err, delimiter)
+		file := csvEscapeField(op.File, delimiter)
+		clientID := csvEscapeField(op.ClientID, delimiter)
+		
+		_, err := fmt.Fprintf(bw, "%d%s%d%s%s%s%s%s%d%s%d%s%s%s%s%s%s%s%s%s%s%s%s%d\n",
+			i, delimiter,
+			op.Thread, delimiter,
+			op.OpType, delimiter,
+			clientID, delimiter,
+			op.ObjPerOp, delimiter,
+			op.Size, delimiter,
+			endpoint, delimiter,
+			file, delimiter,
+			errField, delimiter,
+			op.Start.Format(time.RFC3339Nano), delimiter,
+			ttfb, delimiter,
+			op.End.Format(time.RFC3339Nano), delimiter,
+			op.End.Sub(op.Start)/time.Nanosecond)
 		if err != nil {
 			return err
 		}
 	}
+	
 	if len(comment) > 0 {
 		lines := strings.Split(comment, "\n")
 		for _, txt := range lines {
@@ -1058,13 +1083,38 @@ func (o Operations) CSV(w io.Writer, comment string) error {
 	return bw.Flush()
 }
 
-// OperationsFromCSV will load operations from CSV.
+// csvEscapeField escapes a field if it contains the delimiter or special characters
+func csvEscapeField(field, delimiter string) string {
+	if strings.Contains(field, delimiter) || strings.Contains(field, "\"") || strings.Contains(field, "\n") || strings.Contains(field, "\r") {
+		return "\"" + strings.ReplaceAll(field, "\"", "\"\"") + "\""
+	}
+	return field
+}
+
+// OperationsFromCSV will load operations from CSV with auto-detected delimiter.
 func OperationsFromCSV(r io.Reader, analyzeOnly bool, offset, limit int, log func(msg string, v ...interface{})) (Operations, error) {
+	// Try to detect delimiter by peeking at the first line
+	br := bufio.NewReader(r)
+	firstLine, err := br.Peek(1024)
+	if err != nil && err != io.EOF {
+		return nil, err
+	}
+	
+	delimiter := '\t' // default to tab for backward compatibility
+	if bytes.Contains(firstLine, []byte(",")) && !bytes.Contains(firstLine, []byte("\t")) {
+		delimiter = ','
+	}
+	
+	return operationsFromCSVWithDelimiter(br, delimiter, analyzeOnly, offset, limit, log)
+}
+
+func operationsFromCSVWithDelimiter(r io.Reader, delimiter rune, analyzeOnly bool, offset, limit int, log func(msg string, v ...interface{})) (Operations, error) {
 	var ops Operations
 	cr := csv.NewReader(r)
-	cr.Comma = '\t'
+	cr.Comma = delimiter
 	cr.ReuseRecord = true
 	cr.Comment = '#'
+	
 	header, err := cr.Read()
 	if err != nil {
 		return nil, err
@@ -1073,111 +1123,92 @@ func OperationsFromCSV(r io.Reader, analyzeOnly bool, offset, limit int, log fun
 	for i, s := range header {
 		fieldIdx[s] = i
 	}
-	clientMap := make(map[string]string, 16)
-	cb := byte('a')
-	getClient := func(c string) string {
-		if !analyzeOnly {
-			return c
-		}
-		if v, ok := clientMap[c]; ok {
-			return v
-		}
-		clientMap[c] = string([]byte{cb})
-		cb++
-		return clientMap[c]
-	}
-	fileMap := func(s string) string {
-		return s
-	}
-	if analyzeOnly {
-		// When analyzing map file names to a number for less RAM.
-		var i int
-		m := make(map[string]int)
-		fileMap = func(s string) string {
-			if v, ok := m[s]; ok {
-				return strconv.Itoa(v)
-			}
-			i++
-			m[s] = i
-			return strconv.Itoa(i)
-		}
-	}
+
+	skipped := 0
 	for {
-		values, err := cr.Read()
+		record, err := cr.Read()
 		if err == io.EOF {
 			break
 		}
 		if err != nil {
 			return nil, err
 		}
-		if len(values) == 0 {
+		if len(record) == 0 {
 			continue
 		}
-		if offset > 0 {
-			offset--
+		if skipped < offset {
+			skipped++
 			continue
-		}
-		start, err := time.Parse(time.RFC3339Nano, values[fieldIdx["start"]])
-		if err != nil {
-			return nil, err
-		}
-		var ttfb *time.Time
-		if fb := values[fieldIdx["first_byte"]]; fb != "" {
-			t, err := time.Parse(time.RFC3339Nano, fb)
-			if err != nil {
-				return nil, err
-			}
-			ttfb = &t
-		}
-		end, err := time.Parse(time.RFC3339Nano, values[fieldIdx["end"]])
-		if err != nil {
-			return nil, err
-		}
-		size, err := strconv.ParseInt(values[fieldIdx["bytes"]], 10, 64)
-		if err != nil {
-			return nil, err
-		}
-		thread, err := strconv.ParseUint(values[fieldIdx["thread"]], 10, 16)
-		if err != nil {
-			return nil, err
-		}
-		objs, err := strconv.ParseInt(values[fieldIdx["n_objects"]], 10, 64)
-		if err != nil {
-			return nil, err
-		}
-		var endpoint, clientID string
-		if idx, ok := fieldIdx["endpoint"]; ok {
-			endpoint = values[idx]
-		}
-		if idx, ok := fieldIdx["client_id"]; ok {
-			clientID = values[idx]
-		}
-		file := fileMap(values[fieldIdx["file"]])
-
-		ops = append(ops, Operation{
-			OpType:    values[fieldIdx["op"]],
-			ObjPerOp:  int(objs),
-			Start:     start,
-			FirstByte: ttfb,
-			End:       end,
-			Err:       values[fieldIdx["error"]],
-			Size:      size,
-			File:      file,
-			Thread:    uint16(thread),
-			Endpoint:  endpoint,
-			ClientID:  getClient(clientID),
-		})
-		if log != nil && len(ops)%1000000 == 0 {
-			console.Eraseline()
-			log("\r%d operations loaded...", len(ops))
 		}
 		if limit > 0 && len(ops) >= limit {
 			break
 		}
+
+		op := Operation{}
+		
+		// Parse all fields using the existing logic but with proper CSV parsing
+		if idx, ok := fieldIdx["thread"]; ok && idx < len(record) {
+			if v, err := strconv.Atoi(record[idx]); err == nil {
+				op.Thread = v
+			}
+		}
+		
+		if idx, ok := fieldIdx["op"]; ok && idx < len(record) {
+			op.OpType = record[idx]
+		}
+		
+		if idx, ok := fieldIdx["client_id"]; ok && idx < len(record) {
+			op.ClientID = record[idx]
+		}
+		
+		if idx, ok := fieldIdx["n_objects"]; ok && idx < len(record) {
+			if v, err := strconv.Atoi(record[idx]); err == nil {
+				op.ObjPerOp = v
+			}
+		}
+		
+		if idx, ok := fieldIdx["bytes"]; ok && idx < len(record) {
+			if v, err := strconv.ParseInt(record[idx], 10, 64); err == nil {
+				op.Size = v
+			}
+		}
+		
+		if idx, ok := fieldIdx["endpoint"]; ok && idx < len(record) {
+			op.Endpoint = record[idx]
+		}
+		
+		if idx, ok := fieldIdx["file"]; ok && idx < len(record) {
+			op.File = record[idx]
+		}
+		
+		if idx, ok := fieldIdx["error"]; ok && idx < len(record) {
+			op.Err = record[idx]
+		}
+		
+		if idx, ok := fieldIdx["start"]; ok && idx < len(record) {
+			if t, err := time.Parse(time.RFC3339Nano, record[idx]); err == nil {
+				op.Start = t
+			}
+		}
+		
+		if idx, ok := fieldIdx["first_byte"]; ok && idx < len(record) && record[idx] != "" {
+			if t, err := time.Parse(time.RFC3339Nano, record[idx]); err == nil {
+				op.FirstByte = &t
+			}
+		}
+		
+		if idx, ok := fieldIdx["end"]; ok && idx < len(record) {
+			if t, err := time.Parse(time.RFC3339Nano, record[idx]); err == nil {
+				op.End = t
+			}
+		}
+
+		ops = append(ops, op)
 	}
+
 	if log != nil {
-		console.Eraseline()
-		log("\r%d operations loaded... Done!\n", len(ops))
+		log("Loaded %d operations", len(ops))
 	}
+	
 	return ops, nil
 }

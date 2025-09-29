@@ -235,31 +235,24 @@ func (s Segments) Print(w io.Writer) error {
 }
 
 // CSV writes segments to a supplied writer as CSV data.
-func (s Segments) CSV(w io.Writer, hostOvr string) error {
+func (s Segments) CSV(w io.Writer, hostOvr string, delimiter string) error {
 	cw := csv.NewWriter(w)
-	cw.Comma = '\t'
+	if delimiter == "," {
+		cw.Comma = ','
+	} else {
+		cw.Comma = '\t'
+	}
+	
 	err := cw.Write([]string{
-		"index",
-		"op",
-		"host",
-		"duration_s",
-		"objects_per_op",
-		"bytes",
-		"full_ops",
-		"partial_ops",
-		"ops_started",
-		"ops_ended",
-		"errors",
-		"mb_per_sec",
-		"ops_ended_per_sec",
-		"objs_per_sec",
-		"reqs_ended_avg_ms",
-		"start_time",
-		"end_time",
+		"index", "op", "host", "duration_s", "objects_per_op", "bytes",
+		"full_ops", "partial_ops", "ops_started", "ops_ended", "errors",
+		"mb_per_sec", "ops_ended_per_sec", "objs_per_sec", "reqs_ended_avg_ms",
+		"start_time", "end_time",
 	})
 	if err != nil {
 		return err
 	}
+	
 	for i, seg := range s {
 		err := seg.CSV(cw, i, hostOvr)
 		if err != nil {
@@ -267,7 +260,7 @@ func (s Segments) CSV(w io.Writer, hostOvr string) error {
 		}
 	}
 	cw.Flush()
-	return nil
+	return cw.Error()
 }
 
 // CSV writes a CSV representation of the segment to the supplied writer.
